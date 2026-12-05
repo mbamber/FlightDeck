@@ -1,0 +1,10 @@
+# Changelog
+
+## 0.1.0 — Unreleased
+
+- Windows tray controls for bulk and individual flight peripheral enable/disable.
+- Physical USB parent discovery, including disabled and disconnected instances.
+- Known-product defaults and explicit inclusion of other supported-vendor products.
+- Aircraft tray artwork with a live device count and state colours.
+- Multi-resolution executable icon, generated from the same original artwork.
+- Portable build, automated safety checks and Windows CI packaging.

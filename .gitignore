@@ -1,0 +1,15 @@
+dist/
+bin/
+obj/
+.vs/
+.vscode/
+*.user
+*.suo
+*.log
+*.log.*
+managed-products.txt
+managed-products.txt.tmp
+.env
+.env.*
+*.pfx
+*.p12
