@@ -1,0 +1,25 @@
+name: Remove obsolete CI artifact
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/privacy-cleanup.yml]
+permissions:
+  actions: write
+jobs:
+  cleanup:
+    runs-on: windows-latest
+    steps:
+      - name: Delete the approved obsolete build artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/artifacts/15932948693"
+          try {
+            Invoke-RestMethod -Method Delete -Uri $uri -Headers $headers
+            Write-Output 'Deleted obsolete artifact.'
+          } catch {
+            if ([int]$_.Exception.Response.StatusCode -ne 404) { throw }
+            Write-Output 'Artifact already absent.'
+          }
