@@ -214,6 +214,25 @@ namespace FlightDeck
             list.Columns.Add("Peripheral", 230); list.Columns.Add("State", 140); list.Columns.Add("Managed", 85); list.Columns.Add("Product", 110); list.Columns.Add("USB instance (current port)", 380);
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 90, Padding = new Padding(10) }; buttons.Controls.AddRange(new Control[] { on, off, enable, disable, manage });
             var logs = new Button { Text = "Logs and diagnostics", Width = 180 }; buttons.Controls.Add(logs); logs.Click += (s,e) => ShowLogs();
+            var startup = new CheckBox { Text = "Start with Windows", AutoSize = true, AutoCheck = false, Margin = new Padding(8, 6, 3, 3) };
+            buttons.Controls.Add(startup);
+            try { startup.Checked = WindowsStartup.IsEnabled(); }
+            catch (Exception ex) {
+                startup.Enabled = false;
+                activity.Text = "Windows startup setting unavailable: " + ex.Message;
+                Diagnostics.Write(activity.Text);
+            }
+            startup.Click += (s, e) => {
+                try {
+                    WindowsStartup.SetEnabled(!startup.Checked);
+                    startup.Checked = WindowsStartup.IsEnabled();
+                    activity.Text = startup.Checked ? "FlightDeck will start when you sign in to Windows." : "FlightDeck startup is off.";
+                } catch (Exception ex) {
+                    activity.Text = "Could not change Windows startup: " + ex.Message;
+                    Diagnostics.Write(activity.Text);
+                    MessageBox.Show(this, activity.Text, "Start with Windows", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            };
             var hint = new Label { Dock = DockStyle.Bottom, Height = 48, Padding = new Padding(10), Text = "Advanced: select a row to control a device. Product inclusion applies to every matching unit and USB port." };
             Controls.Add(list); Controls.Add(hint); Controls.Add(activity); Controls.Add(buttons); Controls.Add(summary);
             on.Click += async (s, e) => await Change(true, null); off.Click += async (s, e) => await Change(false, null);

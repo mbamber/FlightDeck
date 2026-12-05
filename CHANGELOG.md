@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0
+
+- Added an opt-in Start with Windows checkbox for launching FlightDeck at sign-in.
+
 ## 1.0.0
 
 - Windows tray controls for bulk and individual flight peripheral enable/disable.

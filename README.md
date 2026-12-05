@@ -12,7 +12,7 @@ Right-click the tray icon to **Enable Flight Sim mode** or **Disable Flight Sim 
 
 In the dashboard, select a device and choose **Enable selected** or **Disable selected** for independent control. **Manage / exclude product** changes whether that product participates in bulk and individual operations. Inclusion applies to every unit with the same vendor/product pair, across USB ports. Excluding a product does not change its device state; enable it first if you want to leave it usable.
 
-Use **Exit (leave devices as they are)** from the tray menu to quit. Exit is unavailable while a scan or operation is running. No automatic startup, lock/unlock action, simulator detection or state enforcement is installed. Reconnecting or moving a device triggers discovery through polling; its actual Windows state is displayed, without automatically applying the previous mode.
+Use **Exit (leave devices as they are)** from the tray menu to quit. Exit is unavailable while a scan or operation is running. Tick **Start with Windows** to launch FlightDeck with administrator privileges when your Windows account signs in. Keep the executable at the same path, or untick and tick the option again from the new location. Untick the option to remove FlightDeck's startup task. Reconnecting or moving a device triggers discovery through polling; its actual Windows state is displayed, without automatically applying the previous mode.
 
 ## Device boundaries
 

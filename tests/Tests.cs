@@ -12,6 +12,7 @@ namespace FlightDeck
         private static void Check(bool condition, string message) { assertions++; if (!condition) throw new Exception(message); }
         [STAThread] public static void Main(string[] args)
         {
+            if (args.Contains("--startup-status")) { Console.WriteLine("FlightDeck startup enabled: " + WindowsStartup.IsEnabled()); return; }
             Check(Policy.Product(@"USB\VID_044F&PID_0407\SAMPLE-SERIAL") == "044F:0407", "Known physical parent");
             Check(Policy.Product(@"usb\vid_4098&pid_bc1d\new-port") == "4098:BC1D", "Case and port independent");
             foreach (var id in new[] { @"HID\VID_044F&PID_0407\1", @"USB\VID_044F&PID_0407&MI_00\1", @"USB\VID_1234&PID_0407\1", @"USB\VID_044F&PID_0407\", "USB\\VID_044F&PID_0407\\bad\"argument", @"USB\VID_044F&PID_0407\one\two" }) Check(Policy.Product(id) == null, "Unsafe identifier accepted: " + id);
