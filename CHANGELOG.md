@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 — Unreleased
+## 1.0.0
 
 - Windows tray controls for bulk and individual flight peripheral enable/disable.
 - Physical USB parent discovery, including disabled and disconnected instances.
@@ -13,3 +13,4 @@
 - Read-only device/driver snapshots and relevant Windows PnP log context.
 - Correlated before/after operation diagnostics and session protection after restart requests.
 - Automatic per-operation evidence bundles, with extended Windows diagnostics on failures and restart requests.
+- Prompt to close SimAppPro before changing devices, then reopen it when the operation finishes.

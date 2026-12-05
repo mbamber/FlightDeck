@@ -46,8 +46,8 @@ excluded. The workflow builds and uploads the executable and portable ZIP on pus
 3. Tag that commit and push the tag, for example:
 
 ~~~powershell
-git tag -a v0.1.0 -m "FlightDeck v0.1.0"
-git push origin v0.1.0
+git tag -a v1.0.0 -m "FlightDeck v1.0.0"
+git push origin v1.0.0
 ~~~
 
 Tags must follow vMAJOR.MINOR.PATCH and match the executable version. The workflow

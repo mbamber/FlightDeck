@@ -278,12 +278,116 @@ namespace FlightDeck
             catch (Exception ex) { if (included) settings.Products.Add(d.Product); else settings.Products.Remove(d.Product); activity.Text = "Could not save product selection: " + ex.Message; }
             Render();
         }
+        private static Process[] SimAppProProcesses()
+        {
+            return new[] { "SimAppPro", "SimAppPro2" }.SelectMany(Process.GetProcessesByName).ToArray();
+        }
+
+        private static bool SimAppProIsRunning()
+        {
+            var processes = SimAppProProcesses();
+            try { return processes.Length > 0; }
+            finally { foreach (var process in processes) process.Dispose(); }
+        }
+
+        private static string SimAppProExecutable()
+        {
+            var processes = SimAppProProcesses();
+            try {
+                foreach (var process in processes) {
+                    try {
+                        string path = process.MainModule.FileName;
+                        if (File.Exists(path) && string.Equals(Path.GetFileNameWithoutExtension(path), process.ProcessName, StringComparison.OrdinalIgnoreCase))
+                            return path;
+                    } catch (InvalidOperationException) { }
+                      catch (Win32Exception) { }
+                }
+                return null;
+            } finally { foreach (var process in processes) process.Dispose(); }
+        }
+
+        private static bool TryQuitSimAppPro()
+        {
+            var processes = SimAppProProcesses();
+            try {
+                foreach (var process in processes) {
+                    try { process.CloseMainWindow(); }
+                    catch (InvalidOperationException) { }
+                    catch (Win32Exception) { }
+                }
+            } finally { foreach (var process in processes) process.Dispose(); }
+
+            var wait = Stopwatch.StartNew();
+            while (SimAppProIsRunning() && wait.ElapsedMilliseconds < 8000) Thread.Sleep(200);
+            return !SimAppProIsRunning();
+        }
+
+        private bool ConfirmSimAppProQuit()
+        {
+            using (var dialog = new Form {
+                Text = "Quit SimAppPro", ClientSize = new Size(420, 145),
+                FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+                StartPosition = FormStartPosition.CenterScreen, ShowInTaskbar = true,
+                Font = Font, AutoScaleMode = AutoScaleMode.Dpi
+            }) {
+                var message = new Label { Left = 16, Top = 16, Width = 388, Height = 65,
+                    Text = "To perform this action, you must quit SimAppPro.\r\n\r\nContinue will close SimAppPro and reopen it after the device change." };
+                var proceed = new Button { Text = "Continue", DialogResult = DialogResult.OK, Left = 220, Top = 100, Width = 90, Height = 30 };
+                var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Left = 318, Top = 100, Width = 86, Height = 30, TabIndex = 0 };
+                proceed.TabIndex = 1;
+                dialog.Controls.AddRange(new Control[] { message, cancel, proceed });
+                dialog.AcceptButton = proceed;
+                dialog.CancelButton = cancel;
+                dialog.ActiveControl = cancel;
+                return dialog.ShowDialog() == DialogResult.OK;
+            }
+        }
+
         private async Task Change(bool enableDevices, string id)
         {
-            if (busy || refreshing || scanFailed) return; busy = true; UpdateButtons(); activity.Text = enableDevices ? "Enabling peripherals…" : "Disabling peripherals…";
-            try { var products = new HashSet<string>(settings.Products, StringComparer.OrdinalIgnoreCase); activity.Text = await Task.Run(() => Operations.Apply(enableDevices, id, products)); }
+            if (busy || refreshing || scanFailed) return;
+            busy = true;
+            UpdateButtons();
+            string reopenPath = null;
+            try {
+                if (SimAppProIsRunning()) {
+                    if (!ConfirmSimAppProQuit()) return;
+                    string executable = SimAppProExecutable();
+                    if (executable == null) {
+                        activity.Text = "Could not locate SimAppPro to reopen it. Quit it manually and try again.";
+                        MessageBox.Show(activity.Text, "Device change cancelled", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+                    activity.Text = "Closing SimAppPro…";
+                    if (!await Task.Run(() => TryQuitSimAppPro())) {
+                        activity.Text = "SimAppPro is still running. Quit it from its tray menu and try again.";
+                        MessageBox.Show(activity.Text, "Device change cancelled", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+                    reopenPath = executable;
+                }
+                activity.Text = enableDevices ? "Enabling peripherals…" : "Disabling peripherals…";
+                var products = new HashSet<string>(settings.Products, StringComparer.OrdinalIgnoreCase);
+                activity.Text = await Task.Run(() => Operations.Apply(enableDevices, id, products));
+            }
             catch (Exception ex) { activity.Text = "Operation stopped: " + ex.Message; Operations.Log(activity.Text); }
-            finally { busy = false; }
+            finally {
+                if (reopenPath != null) {
+                    try {
+                        if (!SimAppProIsRunning()) {
+                            // Ask the desktop shell to launch the app at its normal privilege level.
+                            using (Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                                "\"" + reopenPath + "\"") { UseShellExecute = false })) { }
+                            Diagnostics.Write("Requested SimAppPro reopen after device operation.");
+                        }
+                    } catch (Exception ex) {
+                        activity.AppendText(Environment.NewLine + "Could not reopen SimAppPro: " + ex.Message);
+                        Diagnostics.Write("SimAppPro reopen failed: " + ex.Message);
+                    }
+                }
+                busy = false;
+                UpdateButtons();
+            }
             await RefreshDevices();
             tray.ShowBalloonTip(5000, "FlightDeck", activity.Text, ToolTipIcon.Info);
         }
