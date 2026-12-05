@@ -40,6 +40,40 @@ Each operation freshly discovers targets, preflights the entire selection, reche
 
 Logs include device identifiers, which may include serial numbers. No telemetry or data upload is implemented. To reset product selections, exit the app and delete `managed-products.txt`. To uninstall, exit and delete the executable and optionally the settings directory. Device states remain as they were.
 
+## Viewing logs and investigating restart requests
+
+Open **Logs and diagnostics** from the dashboard or tray menu. The viewer refreshes
+automatically while **Follow latest** is enabled. Select an older activity log from
+the file list, pause following to inspect it, or use **Open log folder** for the full
+files. The viewer shows at most the last 256 KB of a file.
+
+**Capture diagnostics** is read-only: it records discovered device states, Windows
+problem/status codes, driver version/INF, service and filter names, recent matching
+Windows device-install log sections, and matching recent Kernel-PnP events. Historical
+sections retain their timestamps and may not correspond to the latest operation.
+Absent events or log sections do not rule out a driver problem.
+
+Each operation records a correlation ID, requested action, preflight and before/after
+states, command output, numeric exit code, elapsed time, and the reason it stopped.
+Discovery changes are logged without repeating identical inventories every three
+seconds. Logs stay local; no diagnostic output is committed or uploaded automatically.
+
+If Windows returns PnPUtil exit 3010 or reports device problem 14, FlightDeck remembers
+that instance's restart request for the current app session and blocks more toggles
+of it, even if a later status query reports problem 0. Reopening FlightDeck does not
+resolve Windows' pending operation; the session guard is not persisted across launches.
+The app never forces a reset, changes drivers or restarts Windows.
+
+When a restart is reported, capture diagnostics before restarting if practical. Note
+whether a simulator, controller control panel or other game was open. Compare the
+first failing operation with a successful one, rather than repeatedly retrying a
+pending operation. Exit codes establish what Windows reported, not why it happened.
+
+**Copy redacted log** masks USB/HID instance suffixes and Windows user-profile paths,
+even if masking is turned off in the viewer. This is not a complete anonymizer:
+review device names, timestamps and other Windows messages before sharing. The raw
+local files still contain the original details.
+
 ## Build and verify
 
 From the repository root in PowerShell:

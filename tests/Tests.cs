@@ -22,6 +22,7 @@ namespace FlightDeck
             d.Problem = 0; Check(Policy.Safe(d) && Policy.State(d) == "Enabled", "Enabled state");
             d.Present = false; Check(!Policy.Safe(d) && Policy.State(d) == "Disconnected", "Disconnected blocked");
             CheckOperations();
+            CheckDiagnostics();
             Console.WriteLine(assertions + " safety assertions passed.");
             foreach (string label in new[] { "0", "4", "10", "99+", "?" }) {
                 using (var icon = IconArtwork.Create(label, Color.Teal)) {
@@ -30,6 +31,28 @@ namespace FlightDeck
             }
             Console.WriteLine("Five tray count variants decoded successfully.");
             if (args.Contains("--discover")) foreach (var device in Native.Scan()) Console.WriteLine(device.Product + " | " + device.Name + " | " + Policy.State(device) + " | " + device.Id);
+            if (args.Contains("--logs-ui-smoke")) {
+                string directory = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "log-preview-" + Guid.NewGuid().ToString("N"));
+                System.IO.Directory.CreateDirectory(directory);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(directory, "activity.log"),
+                    "2026-01-01T12:00:00+00:00 OP example BEGIN action=disable\r\n" +
+                    "BEFORE Test peripheral product=044F:0405 id=USB\\VID_044F&PID_0405\\SYNTHETIC-ID present=True problem=0\r\n" +
+                    "COMMAND pnputil.exe /disable-device\r\nRESULT exit=3010\r\n" +
+                    "Windows requested a restart. Further toggles blocked in this app session.\r\n");
+                try {
+                    Application.EnableVisualStyles();
+                    using (var form = new LogViewer(() => true, directory)) {
+                        form.Show();
+                        var until = DateTime.UtcNow.AddSeconds(3);
+                        while (DateTime.UtcNow < until) { Application.DoEvents(); System.Threading.Thread.Sleep(20); }
+                        using (var bitmap = new Bitmap(form.Width, form.Height)) {
+                            form.DrawToBitmap(bitmap, new Rectangle(0, 0, form.Width, form.Height));
+                            bitmap.Save(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "logs-preview.png"));
+                        }
+                    }
+                } finally { System.IO.Directory.Delete(directory, true); }
+                Console.WriteLine("Log viewer rendered with synthetic data; no real logs read or devices changed.");
+            }
             if (args.Contains("--ui-smoke")) {
                 Application.EnableVisualStyles();
                 using (var form = new Dashboard(new Settings())) {
@@ -41,6 +64,40 @@ namespace FlightDeck
                 }
                 Console.WriteLine("Dashboard opened, refreshed and rendered successfully; no device mutations.");
             }
+        }
+        private static void CheckDiagnostics()
+        {
+            string sample = "USB\\VID_044F&PID_0405\\PRIVATE-INSTANCE and HID\\VID_4098&PID_BB36&MI_00\\OTHER-INSTANCE\r\nC:\\Users\\example-person\\logs";
+            string redacted = Diagnostics.Redact(sample);
+            Check(!redacted.Contains("PRIVATE-INSTANCE") && !redacted.Contains("OTHER-INSTANCE") && !redacted.Contains("example-person"), "Redaction masks instance suffixes and profile names");
+            Check(redacted.Contains("VID_044F&PID_0405") && redacted.Contains("[instance]"), "Redaction preserves useful product identification");
+            string sections = ">>>  [Other]\r\nVID_1234&PID_5678\r\n>>>  [Relevant]\r\nVID_044F&PID_0405\r\n";
+            string filtered = Diagnostics.RecentSetupSections(sections);
+            Check(filtered.Contains("[Relevant]") && !filtered.Contains("[Other]"), "Windows log filtering excludes unrelated sections");
+            string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "FlightDeck-test-" + Guid.NewGuid().ToString("N") + ".log");
+            try {
+                Check(Diagnostics.ReadTail(path, 20).Contains("No log entries"), "Missing log is handled");
+                System.IO.File.WriteAllText(path, "first line\r\nsecond line\r\nlast line\r\n");
+                string tail = Diagnostics.ReadTail(path, 22);
+                Check(tail.Contains("last line") && !tail.Contains("first line"), "Log reads are bounded to the tail");
+            } finally { if (System.IO.File.Exists(path)) System.IO.File.Delete(path); }
+            var d = new Device { Id = @"USB\VID_044F&PID_0405\TEST", Product = "044F:0405", Name = "Test peripheral", Present = true };
+            var devices = new List<Device> { d }; var log = new List<string>(); int calls = 0;
+            var products = new HashSet<string>(Policy.Known.Keys);
+            Operations.Apply(false, null, products, () => devices, (device,enabled) => { calls++; return 3010; }, () => {}, log.Add, id => d.RestartReported = true);
+            Check(d.RestartReported && !Policy.Safe(d) && Policy.State(d).Contains("Restart reported"), "Restart result is retained even when problem code stays zero");
+            Check(log.Any(line => line.StartsWith("BEFORE")) && log.Any(line => line.StartsWith("AFTER")) && log.Any(line => line.Contains("exit=3010")), "Restart failure logs before and after state and exit code");
+            Operations.Apply(false, null, products, () => devices, (device,enabled) => { calls++; return 0; }, () => {}, log.Add);
+            Check(calls == 1, "Restart latch prevents another command");
+            d.RestartReported = false;
+            string result = Operations.Apply(false, null, products, () => devices, (device,enabled) => { device.Problem = 14; return 0; }, () => {}, log.Add, id => d.RestartReported = true);
+            Check(result.Contains("problem 14") && d.RestartReported, "Problem 14 after a successful command is reported and latched");
+            d.Problem = 0; d.RestartReported = false; int scans = 0; bool failedScan = false;
+            try {
+                Operations.Apply(false, null, products, () => { if (++scans == 3) throw new InvalidOperationException("Synthetic scan failure"); return devices; },
+                    (device,enabled) => 3010, () => {}, log.Add, id => d.RestartReported = true);
+            } catch (InvalidOperationException) { failedScan = true; }
+            Check(failedScan && d.RestartReported, "Restart latch survives post-command discovery failure");
         }
         private static void CheckOperations()
         {

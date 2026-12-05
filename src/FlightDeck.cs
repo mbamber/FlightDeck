@@ -22,15 +22,16 @@ namespace FlightDeck
             { "4098:BB36", "WINCTRL BB36" }, { "4098:BC1D", "WINCTRL BC1D" }
         };
         internal static string Product(string id) { var m = Parent.Match(id ?? ""); return m.Success ? (m.Groups[1].Value + ":" + m.Groups[2].Value).ToUpperInvariant() : null; }
-        internal static bool Safe(Device d) { return d.Present && (d.Problem == 0 || d.Problem == 22); }
-        internal static string State(Device d) { return !d.Present ? "Disconnected" : d.Problem == 22 ? "Disabled" : d.Problem == 0 ? "Enabled" : d.Problem == 14 ? "Restart required" : "Problem " + d.Problem; }
+        internal static bool Safe(Device d) { return d.Present && !d.RestartReported && (d.Problem == 0 || d.Problem == 22); }
+        internal static string State(Device d) { return !d.Present ? "Disconnected" : d.RestartReported ? "Restart reported (session)" : d.Problem == 22 ? "Disabled" : d.Problem == 0 ? "Enabled" : d.Problem == 14 ? "Restart required" : "Problem " + d.Problem; }
     }
 
     internal sealed class Device
     {
         internal string Id, Product, Name;
-        internal bool Present;
-        internal uint Problem;
+        internal bool Present, RestartReported;
+        internal uint Problem, Status, StatusResult;
+        internal string Service, DriverVersion, DriverInf, LowerFilters, UpperFilters;
     }
 
     internal static class Native
@@ -68,7 +69,18 @@ namespace FlightDeck
                     else if ((status & 0x400) == 0) problem = 0;
                     string name = Property(set, ref info, 12) ?? Property(set, ref info, 0);
                     if (Policy.Known.ContainsKey(product)) name = Policy.Known[product];
-                    result.Add(new Device { Id = id.ToString(), Product = product, Name = name ?? product, Problem = problem, Present = presentOnly });
+                    var device = new Device { Id = id.ToString(), Product = product, Name = name ?? product, Problem = problem, Present = presentOnly,
+                        Status = status, StatusResult = cr, RestartReported = RestartTracker.Contains(id.ToString()),
+                        Service = Property(set, ref info, 4), LowerFilters = Property(set, ref info, 18), UpperFilters = Property(set, ref info, 17) };
+                    string driverKey = Property(set, ref info, 9);
+                    if (driverKey != null) {
+                        try {
+                            using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\" + driverKey)) {
+                                if (key != null) { device.DriverVersion = key.GetValue("DriverVersion") as string; device.DriverInf = key.GetValue("InfPath") as string; }
+                            }
+                        } catch (System.Security.SecurityException) { } catch (UnauthorizedAccessException) { }
+                    }
+                    result.Add(device);
                 }
             } finally { SetupDiDestroyDeviceInfoList(set); }
             return result;
@@ -76,7 +88,7 @@ namespace FlightDeck
         private static string Property(IntPtr set, ref Info info, uint property)
         {
             byte[] bytes = new byte[4096]; uint type, required;
-            return SetupDiGetDeviceRegistryProperty(set, ref info, property, out type, bytes, (uint)bytes.Length, out required) ? Encoding.Unicode.GetString(bytes, 0, (int)Math.Min(required, (uint)bytes.Length)).TrimEnd('\0') : null;
+            return SetupDiGetDeviceRegistryProperty(set, ref info, property, out type, bytes, (uint)bytes.Length, out required) ? Encoding.Unicode.GetString(bytes, 0, (int)Math.Min(required, (uint)bytes.Length)).TrimEnd('\0').Replace('\0', ',') : null;
         }
     }
 
@@ -101,50 +113,77 @@ namespace FlightDeck
     {
         internal static string Apply(bool enable, string selected, HashSet<string> products)
         {
-            return Apply(enable, selected, products, Native.Scan, RunCommand, () => Thread.Sleep(200));
+            string id = Guid.NewGuid().ToString("N").Substring(0, 8);
+            Action<string> log = text => Diagnostics.Write("OP " + id + " " + text);
+            try {
+                return Apply(enable, selected, products, Native.Scan, (d,e) => RunCommand(d,e,log), () => Thread.Sleep(200), log, RestartTracker.Mark);
+            } catch (Exception ex) { log("STOP exception=" + ex); throw; }
         }
-        internal static string Apply(bool enable, string selected, HashSet<string> products, Func<List<Device>> scan, Func<Device, bool, int> run, Action pause)
+        internal static string Apply(bool enable, string selected, HashSet<string> products, Func<List<Device>> scan, Func<Device, bool, int> run, Action pause, Action<string> log = null, Action<string> markRestart = null)
         {
+            log = log ?? (_ => {}); markRestart = markRestart ?? (_ => {});
+            log("BEGIN action=" + (enable ? "enable" : "disable") + " scope=" + (selected ?? "all managed products") +
+                " products=" + string.Join(",", products.OrderBy(p => p)));
             var targets = scan().Where(d => d.Present && Policy.Product(d.Id) == d.Product && products.Contains(d.Product) && (selected == null || d.Id.Equals(selected, StringComparison.OrdinalIgnoreCase))).ToList();
-            if (targets.Count == 0) return "No connected managed devices found. Refresh and try again.";
-            if (targets.Any(d => !Policy.Safe(d))) return "No changes made: a selected device has an unexpected state or requires a restart.";
+            foreach (var target in targets) log("PREFLIGHT " + Diagnostics.Describe(target));
+            if (targets.Count == 0) { log("STOP no connected targets"); return "No connected managed devices found. Refresh and try again."; }
+            if (targets.Any(d => !Policy.Safe(d))) {
+                string details = string.Join("; ", targets.Where(d => !Policy.Safe(d)).Select(d => d.Name + ": " + Policy.State(d) + " (problem " + d.Problem + ")"));
+                log("STOP preflight " + details);
+                return "No changes made: " + details + ". See Logs and diagnostics.";
+            }
             var results = new List<string>();
             foreach (var target in targets) {
-                // Re-enumerate immediately before mutation; never reuse an old port-specific identifier blindly.
                 var current = scan().FirstOrDefault(d => d.Id.Equals(target.Id, StringComparison.OrdinalIgnoreCase) && d.Present);
+                log("BEFORE " + Diagnostics.Describe(current));
                 if (current == null || !Policy.Safe(current)) { results.Add(target.Name + ": disconnected or changed state; stopped."); break; }
-                if (current.Problem == (enable ? 0u : 22u)) continue;
+                if (current.Problem == (enable ? 0u : 22u)) { log("SKIP already in requested state: " + current.Name); continue; }
+                var clock = Stopwatch.StartNew();
                 int exit = run(current, enable);
-                if (exit != 0) { results.Add(current.Name + (exit == 3010 ? ": restart required." : ": failed (exit " + exit + "). See activity.log.")); break; }
+                log("RESULT exit=" + exit + " durationMs=" + clock.ElapsedMilliseconds);
+                if (exit == 3010) markRestart(current.Id);
                 Device after = null;
-                for (int attempt = 0; attempt < 10; attempt++) {
+                // Even failure/restart results need a post-command snapshot, not just successful commands.
+                for (int attempt = 0; attempt < (exit == 0 ? 10 : 1); attempt++) {
                     after = scan().FirstOrDefault(d => d.Present && d.Id.Equals(current.Id, StringComparison.OrdinalIgnoreCase));
-                    if (after != null && after.Problem == (enable ? 0u : 22u)) break;
-                    pause();
+                    log("AFTER attempt=" + (attempt + 1) + " " + Diagnostics.Describe(after));
+                    if (after != null && (after.Problem == (enable ? 0u : 22u) || after.Problem == 14)) break;
+                    if (exit == 0) pause();
                 }
+                if (exit == 3010 || (after != null && after.Problem == 14)) {
+                    markRestart(current.Id);
+                    results.Add(current.Name + ": Windows reports restart required (" + (exit == 3010 ? "PnPUtil exit 3010" : "device problem 14") + "). Further toggles are blocked in this app session. See Logs and diagnostics.");
+                    log("STOP restart required; block further operations for this instance during this app session");
+                    break;
+                }
+                if (exit != 0) { results.Add(current.Name + ": failed (exit " + exit + "). See Logs and diagnostics."); break; }
                 if (after == null || after.Problem != (enable ? 0u : 22u)) { results.Add(current.Name + ": requested state could not be verified; stopped."); break; }
                 results.Add(current.Name + ": " + (enable ? "enabled." : "disabled."));
             }
-            return results.Count == 0 ? "All selected devices are already in the requested state." : string.Join(Environment.NewLine, results);
+            string result = results.Count == 0 ? "All selected devices are already in the requested state." : string.Join(Environment.NewLine, results);
+            log("END " + result);
+            return result;
         }
-        private static int RunCommand(Device current, bool enable)
+        private static int RunCommand(Device current, bool enable, Action<string> log)
         {
             if (Policy.Product(current.Id) == null) throw new InvalidOperationException("Not an eligible physical USB parent.");
-            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "pnputil.exe"), (enable ? "/enable-device \"" : "/disable-device \"") + current.Id + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            string arguments = (enable ? "/enable-device \"" : "/disable-device \"") + current.Id + "\"";
+            log("COMMAND pnputil.exe " + arguments);
+            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "pnputil.exe"), arguments) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
             using (var process = Process.Start(start)) {
                 var stdout = process.StandardOutput.ReadToEndAsync(); var stderr = process.StandardError.ReadToEndAsync();
                 if (!process.WaitForExit(30000)) {
-                    process.Kill(); process.WaitForExit();
+                    process.Kill(); process.WaitForExit(); Task.WaitAll(stdout, stderr);
+                    log("TIMEOUT stdout:\r\n" + stdout.Result + "\r\nstderr:\r\n" + stderr.Result);
                     throw new TimeoutException("PnPUtil timed out. Check the refreshed device states before retrying.");
                 }
                 Task.WaitAll(stdout, stderr);
-                Log(current.Id + " exit=" + process.ExitCode + "\r\n" + stdout.Result + stderr.Result);
+                log("COMMAND exit=" + process.ExitCode + "\r\nstdout:\r\n" + stdout.Result + "\r\nstderr:\r\n" + stderr.Result);
                 return process.ExitCode;
             }
         }
-        internal static void Log(string text) { try { Directory.CreateDirectory(Settings.DirectoryPath); string path = Path.Combine(Settings.DirectoryPath, "activity.log"); if (File.Exists(path) && new FileInfo(path).Length > 1024 * 1024) File.Move(path, path + "." + DateTime.UtcNow.Ticks); File.AppendAllText(path, DateTime.Now.ToString("s") + " " + text + Environment.NewLine); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+        internal static void Log(string text) { Diagnostics.Write(text); }
     }
-
     internal sealed class Dashboard : Form
     {
         private readonly Settings settings;
@@ -157,30 +196,37 @@ namespace FlightDeck
         private readonly ToolStripMenuItem menuOn = new ToolStripMenuItem("Enable Flight Sim mode"), menuOff = new ToolStripMenuItem("Disable Flight Sim mode");
         private List<Device> devices = new List<Device>();
         private bool busy, refreshing, quitting, scanFailed = true;
-        private Icon badge; private string badgeKey;
+        private Icon badge; private string badgeKey; private LogViewer logViewer; private string lastInventory;
         internal Dashboard(Settings config)
         {
             settings = config; Icon = IconArtwork.Create(null, Color.Teal); Text = "FlightDeck — Flight simulator peripherals"; Size = new Size(1000, 580); MinimumSize = new Size(820, 480); StartPosition = FormStartPosition.CenterScreen; Font = new Font("Segoe UI", 10); AutoScaleMode = AutoScaleMode.Dpi;
             list.Columns.Add("Peripheral", 230); list.Columns.Add("State", 140); list.Columns.Add("Managed", 85); list.Columns.Add("Product", 110); list.Columns.Add("USB instance (current port)", 380);
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 90, Padding = new Padding(10) }; buttons.Controls.AddRange(new Control[] { on, off, enable, disable, manage });
+            var logs = new Button { Text = "Logs and diagnostics", Width = 180 }; buttons.Controls.Add(logs); logs.Click += (s,e) => ShowLogs();
             var hint = new Label { Dock = DockStyle.Bottom, Height = 48, Padding = new Padding(10), Text = "Advanced: select a row to control a device. Product inclusion applies to every matching unit and USB port." };
             Controls.Add(list); Controls.Add(hint); Controls.Add(activity); Controls.Add(buttons); Controls.Add(summary);
             on.Click += async (s, e) => await Change(true, null); off.Click += async (s, e) => await Change(false, null);
             enable.Click += async (s, e) => { var d = Selected(); if (d != null) await Change(true, d.Id); }; disable.Click += async (s, e) => { var d = Selected(); if (d != null) await Change(false, d.Id); };
             manage.Click += (s, e) => ToggleManagement(); list.SelectedIndexChanged += (s, e) => UpdateButtons();
-            var menu = new ContextMenuStrip(); menu.Items.Add(menuOn); menu.Items.Add(menuOff); menu.Items.Add(new ToolStripSeparator()); menu.Items.Add("Advanced device controls…", null, (s, e) => Reveal()); menu.Items.Add("Exit (leave devices as they are)", null, (s, e) => { if (!busy && !refreshing) { quitting = true; Close(); } });
+            var menu = new ContextMenuStrip(); menu.Items.Add(menuOn); menu.Items.Add(menuOff); menu.Items.Add(new ToolStripSeparator()); menu.Items.Add("Advanced device controls…", null, (s, e) => Reveal()); menu.Items.Add("Logs and diagnostics…", null, (s,e) => ShowLogs()); menu.Items.Add("Exit (leave devices as they are)", null, (s, e) => { if (!busy && !refreshing) { quitting = true; Close(); } });
             menuOn.Click += async (s, e) => await Change(true, null); menuOff.Click += async (s, e) => await Change(false, null);
             tray.ContextMenuStrip = menu; tray.Text = "FlightDeck — discovering devices"; tray.DoubleClick += (s, e) => Reveal(); SetBadge(0, true, false); tray.Visible = true;
             timer.Tick += async (s, e) => await RefreshDevices(); Shown += async (s, e) => { await RefreshDevices(); timer.Start(); };
             FormClosing += (s, e) => { if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
         }
+        private void ShowLogs() { if (logViewer == null || logViewer.IsDisposed) logViewer = new LogViewer(() => !busy); logViewer.Show(); logViewer.Activate(); }
         private void Reveal() { Show(); WindowState = FormWindowState.Normal; Activate(); }
         private Device Selected() { return list.SelectedItems.Count == 0 ? null : (Device)list.SelectedItems[0].Tag; }
         private async Task RefreshDevices()
         {
             if (busy || refreshing) return; refreshing = true;
-            try { devices = await Task.Run(() => Native.Scan()); scanFailed = false; Render(); }
-            catch (Exception ex) { scanFailed = true; activity.Text = "Discovery failed: " + ex.Message; summary.Text = "Device state unavailable"; SetBadge(0, true, false); }
+            try {
+                devices = await Task.Run(() => Native.Scan()); scanFailed = false;
+                string inventory = string.Join("\r\n", devices.Select(Diagnostics.Describe));
+                if (inventory != lastInventory) { Diagnostics.Write("DISCOVERY changed:\r\n" + inventory); lastInventory = inventory; }
+                Render();
+            }
+            catch (Exception ex) { scanFailed = true; Diagnostics.Write("DISCOVERY failed: " + ex.Message); activity.Text = "Discovery failed: " + ex.Message; summary.Text = "Device state unavailable"; SetBadge(0, true, false); }
             finally { refreshing = false; UpdateButtons(); }
         }
         private void Render()
@@ -230,7 +276,7 @@ namespace FlightDeck
             await RefreshDevices();
             tray.ShowBalloonTip(5000, "FlightDeck", activity.Text, ToolTipIcon.Info);
         }
-        protected override void Dispose(bool disposing) { if (disposing) { timer.Dispose(); tray.Visible = false; tray.Dispose(); if (badge != null) badge.Dispose(); } base.Dispose(disposing); }
+        protected override void Dispose(bool disposing) { if (disposing) { if (logViewer != null) logViewer.Dispose(); timer.Dispose(); tray.Visible = false; tray.Dispose(); if (badge != null) badge.Dispose(); } base.Dispose(disposing); }
     }
 
     internal static class Program
@@ -241,6 +287,7 @@ namespace FlightDeck
             using (var mutex = new Mutex(true, "Local\\FlightDeck.TrayUtility", out created)) {
                 if (!created) { MessageBox.Show("FlightDeck is already running. Open it from the system tray.", "FlightDeck"); return; }
                 Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+                Diagnostics.Write("SESSION started version=" + typeof(Program).Assembly.GetName().Version + " Windows=" + Environment.OSVersion.Version);
                 try { using (var window = new Dashboard(new Settings())) Application.Run(window); }
                 catch (Exception ex) { MessageBox.Show(ex.Message, "FlightDeck could not start", MessageBoxButtons.OK, MessageBoxIcon.Error); }
             }

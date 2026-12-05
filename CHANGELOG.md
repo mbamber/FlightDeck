@@ -9,3 +9,6 @@
 - Multi-resolution executable icon, generated from the same original artwork.
 - Portable build, automated safety checks and Windows CI packaging.
 - Tagged GitHub releases with executable and portable ZIP attachments after tests pass.
+- In-app log viewer with live refresh, older log selection and redacted copying.
+- Read-only device/driver snapshots and relevant Windows PnP log context.
+- Correlated before/after operation diagnostics and session protection after restart requests.
