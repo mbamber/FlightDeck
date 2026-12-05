@@ -23,6 +23,7 @@ namespace FlightDeck
             d.Present = false; Check(!Policy.Safe(d) && Policy.State(d) == "Disconnected", "Disconnected blocked");
             CheckOperations();
             CheckDiagnostics();
+            CheckEvidence();
             Console.WriteLine(assertions + " safety assertions passed.");
             foreach (string label in new[] { "0", "4", "10", "99+", "?" }) {
                 using (var icon = IconArtwork.Create(label, Color.Teal)) {
@@ -30,6 +31,7 @@ namespace FlightDeck
                 }
             }
             Console.WriteLine("Five tray count variants decoded successfully.");
+            if (args.Contains("--capture-evidence")) { Diagnostics.CaptureSnapshot(); Console.WriteLine("Read-only evidence captured under the local FlightDeck diagnostics folder."); }
             if (args.Contains("--discover")) foreach (var device in Native.Scan()) Console.WriteLine(device.Product + " | " + device.Name + " | " + Policy.State(device) + " | " + device.Id);
             if (args.Contains("--logs-ui-smoke")) {
                 string directory = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "log-preview-" + Guid.NewGuid().ToString("N"));
@@ -98,6 +100,41 @@ namespace FlightDeck
                     (device,enabled) => 3010, () => {}, log.Add, id => d.RestartReported = true);
             } catch (InvalidOperationException) { failedScan = true; }
             Check(failedScan && d.RestartReported, "Restart latch survives post-command discovery failure");
+        }
+        private static void CheckEvidence()
+        {
+            foreach (string phase in new[] { "restart", "failure", "unverified", "command-error", "blocked", "manual" })
+                Check(EvidenceCapture.NeedsFullCapture(phase), "Extended evidence trigger: " + phase);
+            Check(!EvidenceCapture.NeedsFullCapture("before") && !EvidenceCapture.NeedsFullCapture("after"), "Successful operations use lightweight captures");
+            string parent = @"USB\VID_044F&PID_0405\FAKE";
+            Check(EvidenceCapture.DeviceQueryArguments(parent, false).StartsWith("/enum-devices ") &&
+                  EvidenceCapture.DeviceQueryArguments(parent, true).StartsWith("/enum-devicetree "), "Diagnostic commands only enumerate devices");
+            bool rejected = false;
+            try { EvidenceCapture.DeviceQueryArguments(@"HID\VID_044F&PID_0405\FAKE", false); } catch (ArgumentException) { rejected = true; }
+            Check(rejected, "Diagnostic query rejects non-parent targets");
+            var d = new Device { Id = parent, Product = "044F:0405", Name = "Fixture", Present = true };
+            var devices = new List<Device> { d }; var products = new HashSet<string>(Policy.Known.Keys); var phases = new List<string>();
+            Operations.Apply(false, null, products, () => devices, (device,enabled) => 3010, () => {}, null, null, (phase,device) => phases.Add(phase));
+            Check(phases.Contains("before") && phases.Contains("after") && phases.Contains("restart"), "Restart automatically captures before/after and extended context");
+            phases.Clear();
+            Operations.Apply(false, null, products, () => devices, (device,enabled) => 50, () => {}, null, null, (phase,device) => phases.Add(phase));
+            Check(phases.Contains("failure"), "Nonzero command failure requests extended evidence");
+            phases.Clear();
+            try { Operations.Apply(false, null, products, () => devices, (device,enabled) => { throw new TimeoutException(); }, () => {}, null, null, (phase,device) => phases.Add(phase)); } catch (TimeoutException) { }
+            Check(phases.Contains("command-error"), "Timeouts request extended evidence");
+            int calls = 0;
+            string result = Operations.Apply(false, null, products, () => devices, (device,enabled) => { calls++; device.Problem = 22; return 0; }, () => {}, null, null,
+                (phase,device) => { throw new System.IO.IOException("Synthetic diagnostic failure"); });
+            Check(calls == 1 && result.Contains("disabled"), "Diagnostic failure does not hide or prevent the requested operation");
+            d.Problem = 0; calls = 0;
+            Operations.Apply(false, null, products, () => devices, (device,enabled) => { calls++; return 0; }, () => {}, null, null,
+                (phase,device) => { if (phase == "before") d.Present = false; });
+            Check(calls == 0, "Device state is revalidated after potentially slow diagnostic queries");
+            string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "FlightDeck-unicode-" + Guid.NewGuid().ToString("N") + ".log");
+            try {
+                System.IO.File.WriteAllText(path, "first line\r\nsecond line\r\nlast Unicode line\r\n", System.Text.Encoding.Unicode);
+                Check(Diagnostics.ReadTail(path, 48).Contains("last Unicode line"), "UTF-16 log tails retain their encoding");
+            } finally { if (System.IO.File.Exists(path)) System.IO.File.Delete(path); }
         }
         private static void CheckOperations()
         {

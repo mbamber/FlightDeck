@@ -55,14 +55,19 @@ namespace FlightDeck
         }
         internal static string ReadTail(string path, int maxBytes)
         {
+            if (maxBytes < 4) throw new ArgumentOutOfRangeException("maxBytes");
             if (!File.Exists(path)) return "No log entries yet. Device operations and diagnostic snapshots appear here.";
-            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(stream, Encoding.UTF8, true)) {
+                reader.Peek(); // Detect UTF-16 Windows logs before seeking past their BOM.
                 bool truncated = stream.Length > maxBytes;
-                if (truncated) stream.Seek(-maxBytes, SeekOrigin.End);
-                using (var reader = new StreamReader(stream, Encoding.UTF8, true)) {
-                    if (truncated) reader.ReadLine();
-                    return (truncated ? "[Showing the end of this file; open the log folder for the full file.]\r\n" : "") + reader.ReadToEnd();
+                if (truncated) {
+                    long offset = stream.Length - maxBytes;
+                    int page = reader.CurrentEncoding.CodePage;
+                    if (page == 1200 || page == 1201) offset -= offset % 2;
+                    reader.DiscardBufferedData(); stream.Seek(offset, SeekOrigin.Begin); reader.ReadLine();
                 }
+                return (truncated ? "[Showing the end of this file; original data is longer.]\r\n" : "") + reader.ReadToEnd();
             }
         }
         internal static string RecentSetupSections(string text)
@@ -75,40 +80,16 @@ namespace FlightDeck
         }
         internal static void CaptureSnapshot()
         {
-            string id = Guid.NewGuid().ToString("N").Substring(0, 8);
-            Write("SNAPSHOT " + id + " version=" + typeof(Program).Assembly.GetName().Version +
-                " Windows=" + Environment.OSVersion.Version + " (read-only; no devices changed)");
-            foreach (var d in Native.Scan()) Write("SNAPSHOT " + id + " " + Describe(d));
+            string id = "manual-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            var evidence = new EvidenceCapture(id, Write);
             try {
-                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "inf", "setupapi.dev.log");
-                Write("SNAPSHOT " + id + " recent Windows device-install sections (historical; inspect section timestamps, not proof of the latest operation):\r\n" +
-                    RecentSetupSections(ReadTail(path, 2 * 1024 * 1024)));
-            } catch (Exception ex) { Write("SNAPSHOT " + id + " Windows log unavailable: " + ex.Message); }
-            foreach (string channel in new[] { "System", "Microsoft-Windows-Kernel-PnP/Configuration" }) {
-                try {
-                    string query = channel == "System" ?
-                        "*[System[Provider[@Name='Microsoft-Windows-Kernel-PnP'] and TimeCreated[timediff(@SystemTime) <= 1800000]]]" :
-                        "*[System[TimeCreated[timediff(@SystemTime) <= 1800000]]]";
-                    int matching = 0;
-                    using (var reader = new EventLogReader(new EventLogQuery(channel, PathType.LogName, query) { ReverseDirection = true })) {
-                        for (int i = 0; i < 100; i++) {
-                            using (var entry = reader.ReadEvent()) {
-                                if (entry == null) break;
-                                string message = entry.FormatDescription() ?? "";
-                                if (!Regex.IsMatch(message, @"(?i)VID_(044F|4098)&PID_")) continue;
-                                Write("SNAPSHOT " + id + " Windows event channel=" + channel + " time=" + entry.TimeCreated +
-                                    " eventId=" + entry.Id + "\r\n" + message);
-                                matching++;
-                            }
-                        }
-                    }
-                    if (matching == 0) Write("SNAPSHOT " + id + " no matching recent events in " + channel + " (last 30 minutes; at most 100 entries inspected)");
-                } catch (Exception ex) { Write("SNAPSHOT " + id + " event channel unavailable: " + channel + ": " + ex.Message); }
-            }
-            Write("SNAPSHOT " + id + " complete");
+                foreach (var device in Native.Scan()) {
+                    Write("SNAPSHOT " + id + " " + Describe(device));
+                    evidence.Capture("manual", device);
+                }
+            } finally { evidence.Finish(true); }
         }
     }
-
     internal sealed class LogViewer : Form
     {
         private readonly ComboBox files = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
@@ -131,7 +112,8 @@ namespace FlightDeck
             var refresh = new Button { Text = "Refresh", AutoSize = true };
             var folder = new Button { Text = "Open log folder", AutoSize = true };
             var copy = new Button { Text = "Copy redacted log", AutoSize = true };
-            toolbar.Controls.AddRange(new Control[] { files, refresh, folder, snapshot, copy, redact, follow });
+            var captures = new Button { Text = "Open capture folders", AutoSize = true };
+            toolbar.Controls.AddRange(new Control[] { files, refresh, folder, captures, snapshot, copy, redact, follow });
             var hint = new Label { Dock = DockStyle.Top, Height = 52, Padding = new Padding(8), Text = "Diagnostics capture device states and recent Windows install-log sections without changing devices. Copied logs mask USB instance IDs and user-profile paths; review other details before sharing." };
             Controls.Add(text); Controls.Add(status); Controls.Add(hint); Controls.Add(toolbar);
             refresh.Click += async (s,e) => await Reload();
@@ -140,6 +122,12 @@ namespace FlightDeck
             folder.Click += (s,e) => {
                 try { Directory.CreateDirectory(logDirectory); Process.Start(new ProcessStartInfo("explorer.exe", "\"" + logDirectory + "\"") { UseShellExecute = true }); }
                 catch (Exception ex) { status.Text = "Cannot open folder: " + ex.Message; }
+            };
+            captures.Click += (s,e) => {
+                try {
+                    string path = Path.Combine(logDirectory, "diagnostics"); Directory.CreateDirectory(path);
+                    Process.Start(new ProcessStartInfo("explorer.exe", "\"" + path + "\"") { UseShellExecute = true });
+                } catch (Exception ex) { status.Text = "Cannot open captures: " + ex.Message; }
             };
             copy.Click += (s,e) => { try { Clipboard.SetText(Diagnostics.Redact(raw)); status.Text = "Copied with USB instance IDs and user paths hidden. Review other details before sharing."; } catch (Exception ex) { status.Text = "Copy failed: " + ex.Message; } };
             snapshot.Click += async (s,e) => {
@@ -160,6 +148,12 @@ namespace FlightDeck
                 string selected = files.SelectedItem as string ?? "activity.log";
                 string[] available = Directory.Exists(logDirectory) ?
                     Directory.GetFiles(logDirectory, "activity.log*").OrderByDescending(File.GetLastWriteTimeUtc).Select(Path.GetFileName).ToArray() : new[] { "activity.log" };
+                string captureRoot = Path.Combine(logDirectory, "diagnostics");
+                if (Directory.Exists(captureRoot)) {
+                    var reports = Directory.GetDirectories(captureRoot).Select(d => Path.Combine(d, "report.log")).Where(File.Exists)
+                        .OrderByDescending(File.GetLastWriteTimeUtc).Take(100).Select(p => p.Substring(logDirectory.Length + 1));
+                    available = available.Concat(reports).ToArray();
+                }
                 if (!available.Contains("activity.log")) available = new[] { "activity.log" }.Concat(available).ToArray();
                 if (!available.SequenceEqual(files.Items.Cast<string>())) { files.Items.Clear(); files.Items.AddRange(available); }
                 files.SelectedItem = available.Contains(selected) ? selected : "activity.log";

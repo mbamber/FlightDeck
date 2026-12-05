@@ -13,3 +13,5 @@ managed-products.txt.tmp
 .env.*
 *.pfx
 *.p12
+diagnostics/
+*.evtx

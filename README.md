@@ -48,8 +48,8 @@ the file list, pause following to inspect it, or use **Open log folder** for the
 files. The viewer shows at most the last 256 KB of a file.
 
 **Capture diagnostics** is read-only: it records discovered device states, Windows
-problem/status codes, driver version/INF, service and filter names, recent matching
-Windows device-install log sections, and matching recent Kernel-PnP events. Historical
+problem/status codes, driver version/INF, service and filter names, recent
+Windows device-install logs and PnP event context. Historical
 sections retain their timestamps and may not correspond to the latest operation.
 Absent events or log sections do not rule out a driver problem.
 
@@ -73,6 +73,41 @@ pending operation. Exit codes establish what Windows reported, not why it happen
 even if masking is turned off in the viewer. This is not a complete anonymizer:
 review device names, timestamps and other Windows messages before sharing. The raw
 local files still contain the original details.
+
+### Automatic evidence folders
+
+Every real device operation creates a private folder under
+%LOCALAPPDATA%\FlightDeck\diagnostics. It captures before/after device properties,
+parent/child relationships, effective driver stacks and driver versions using
+read-only PnPUtil enumeration commands. Process names/PIDs, uptime, build identity
+and global Windows reboot indicators are recorded as context. Process arguments,
+window titles and executable paths are not collected by the process inventory.
+A process name or a global reboot flag does not establish the cause of a failure.
+
+Restart requests, command errors/timeouts, unverified results and blocked preflight
+checks automatically trigger extended collection: the last 8 MB of each SetupAPI
+log, the recent activity log, and raw XML plus formatted messages from relevant
+Windows event providers. Automatic events cover the operation and two minutes
+before it, with a short 1.5-second grace period for asynchronous event writes.
+Manual **Capture diagnostics** covers up to the previous 12 hours. Event collection
+is capped at 1,000 records per channel; truncation, disabled channels, unavailable
+sources and timeouts are recorded. Windows may emit events later or omit the
+specific reason a device could not stop; these captures cannot guarantee a cause.
+
+Reports from the latest 100 capture folders appear in the log viewer's file list.
+**Open capture folders** opens all saved evidence, including raw XML and device-tree
+files. Captures survive Windows restarts and are retained until manually removed.
+Successful operations keep lightweight comparison data; extended snapshots can be
+larger. Read-only collection can add a few seconds to an operation. Each PnPUtil
+diagnostic query has a five-second timeout, and collection errors do not prevent
+the requested operation or erase its result. Device state is rechecked after
+pre-command collection.
+
+Raw capture files can contain device serials, computer/user names and other
+Windows event details. They stay local and are excluded from Git. Review them
+before sharing; the viewer's redacted-copy feature is not a complete anonymizer.
+The app does not automatically enable Windows event channels, perform continuous
+ETW tracing, enumerate process handles, change drivers or force devices to stop.
 
 ## Build and verify
 

@@ -12,3 +12,4 @@
 - In-app log viewer with live refresh, older log selection and redacted copying.
 - Read-only device/driver snapshots and relevant Windows PnP log context.
 - Correlated before/after operation diagnostics and session protection after restart requests.
+- Automatic per-operation evidence bundles, with extended Windows diagnostics on failures and restart requests.

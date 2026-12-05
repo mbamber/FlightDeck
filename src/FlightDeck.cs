@@ -114,14 +114,20 @@ namespace FlightDeck
         internal static string Apply(bool enable, string selected, HashSet<string> products)
         {
             string id = Guid.NewGuid().ToString("N").Substring(0, 8);
-            Action<string> log = text => Diagnostics.Write("OP " + id + " " + text);
+            EvidenceCapture evidence = null;
+            Action<string> log = text => { Diagnostics.Write("OP " + id + " " + text); if (evidence != null) evidence.Note(text); };
+            evidence = new EvidenceCapture(id, text => Diagnostics.Write("OP " + id + " " + text));
+            bool exception = false;
             try {
-                return Apply(enable, selected, products, Native.Scan, (d,e) => RunCommand(d,e,log), () => Thread.Sleep(200), log, RestartTracker.Mark);
-            } catch (Exception ex) { log("STOP exception=" + ex); throw; }
+                return Apply(enable, selected, products, Native.Scan, (d,e) => RunCommand(d,e,log), () => Thread.Sleep(200), log, RestartTracker.Mark,
+                    (phase, device) => evidence.Capture(phase, device));
+            } catch (Exception ex) { exception = true; log("STOP exception=" + ex); throw; }
+            finally { try { evidence.Finish(exception); } catch (Exception ex) { log("Evidence finalization failed: " + ex.Message); } }
         }
-        internal static string Apply(bool enable, string selected, HashSet<string> products, Func<List<Device>> scan, Func<Device, bool, int> run, Action pause, Action<string> log = null, Action<string> markRestart = null)
+        internal static string Apply(bool enable, string selected, HashSet<string> products, Func<List<Device>> scan, Func<Device, bool, int> run, Action pause, Action<string> log = null, Action<string> markRestart = null, Action<string, Device> capture = null)
         {
             log = log ?? (_ => {}); markRestart = markRestart ?? (_ => {});
+            var collector = capture; capture = (phase, device) => { try { if (collector != null) collector(phase, device); } catch (Exception ex) { log("Evidence unavailable: " + ex.Message); } };
             log("BEGIN action=" + (enable ? "enable" : "disable") + " scope=" + (selected ?? "all managed products") +
                 " products=" + string.Join(",", products.OrderBy(p => p)));
             var targets = scan().Where(d => d.Present && Policy.Product(d.Id) == d.Product && products.Contains(d.Product) && (selected == null || d.Id.Equals(selected, StringComparison.OrdinalIgnoreCase))).ToList();
@@ -129,19 +135,22 @@ namespace FlightDeck
             if (targets.Count == 0) { log("STOP no connected targets"); return "No connected managed devices found. Refresh and try again."; }
             if (targets.Any(d => !Policy.Safe(d))) {
                 string details = string.Join("; ", targets.Where(d => !Policy.Safe(d)).Select(d => d.Name + ": " + Policy.State(d) + " (problem " + d.Problem + ")"));
+                foreach (var blocked in targets.Where(d => !Policy.Safe(d))) capture("blocked", blocked);
                 log("STOP preflight " + details);
                 return "No changes made: " + details + ". See Logs and diagnostics.";
             }
             var results = new List<string>();
             foreach (var target in targets) {
+                capture("before", target);
                 var current = scan().FirstOrDefault(d => d.Id.Equals(target.Id, StringComparison.OrdinalIgnoreCase) && d.Present);
                 log("BEFORE " + Diagnostics.Describe(current));
                 if (current == null || !Policy.Safe(current)) { results.Add(target.Name + ": disconnected or changed state; stopped."); break; }
                 if (current.Problem == (enable ? 0u : 22u)) { log("SKIP already in requested state: " + current.Name); continue; }
                 var clock = Stopwatch.StartNew();
-                int exit = run(current, enable);
+                int exit;
+                try { exit = run(current, enable); } catch { capture("command-error", current); throw; }
                 log("RESULT exit=" + exit + " durationMs=" + clock.ElapsedMilliseconds);
-                if (exit == 3010) markRestart(current.Id);
+                if (exit == 3010) { markRestart(current.Id); capture("restart", current); }
                 Device after = null;
                 // Even failure/restart results need a post-command snapshot, not just successful commands.
                 for (int attempt = 0; attempt < (exit == 0 ? 10 : 1); attempt++) {
@@ -150,14 +159,16 @@ namespace FlightDeck
                     if (after != null && (after.Problem == (enable ? 0u : 22u) || after.Problem == 14)) break;
                     if (exit == 0) pause();
                 }
+                capture("after", after ?? current);
                 if (exit == 3010 || (after != null && after.Problem == 14)) {
+                    capture("restart", after ?? current);
                     markRestart(current.Id);
                     results.Add(current.Name + ": Windows reports restart required (" + (exit == 3010 ? "PnPUtil exit 3010" : "device problem 14") + "). Further toggles are blocked in this app session. See Logs and diagnostics.");
                     log("STOP restart required; block further operations for this instance during this app session");
                     break;
                 }
-                if (exit != 0) { results.Add(current.Name + ": failed (exit " + exit + "). See Logs and diagnostics."); break; }
-                if (after == null || after.Problem != (enable ? 0u : 22u)) { results.Add(current.Name + ": requested state could not be verified; stopped."); break; }
+                if (exit != 0) { capture("failure", after ?? current); results.Add(current.Name + ": failed (exit " + exit + "). See Logs and diagnostics."); break; }
+                if (after == null || after.Problem != (enable ? 0u : 22u)) { capture("unverified", after ?? current); results.Add(current.Name + ": requested state could not be verified; stopped."); break; }
                 results.Add(current.Name + ": " + (enable ? "enabled." : "disabled."));
             }
             string result = results.Count == 0 ? "All selected devices are already in the requested state." : string.Join(Environment.NewLine, results);
