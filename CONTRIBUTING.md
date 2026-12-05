@@ -37,6 +37,26 @@ git push -u origin main
 
 Replace YOUR-USERNAME with the repository owner. Review git status before committing.
 Generated executables, release ZIPs, UI screenshots and local diagnostic files are
-excluded. The workflow builds and uploads a portable ZIP on pushes and pull requests;
-it does not publish releases automatically. A release can attach the tested ZIP from
-dist/FlightDeck-portable.zip or the workflow artifact.
+excluded. The workflow builds and uploads the executable and portable ZIP on pushes and pull requests.
+
+## Publishing a release
+
+1. Update both assembly versions in src/AssemblyInfo.cs to MAJOR.MINOR.PATCH.0.
+2. Update CHANGELOG.md, then commit and push the release preparation to main.
+3. Tag that commit and push the tag, for example:
+
+~~~powershell
+git tag -a v0.1.0 -m "FlightDeck v0.1.0"
+git push origin v0.1.0
+~~~
+
+Tags must follow vMAJOR.MINOR.PATCH and match the executable version. The workflow
+builds and tests the tagged commit, then publishes a release with FlightDeck.exe
+and FlightDeck-portable.zip attached. The release job uses the exact artifacts from
+the successful build. Branch pushes, pull requests and manual builds do not publish.
+
+Only the release job receives contents:write permission. It uses the built-in
+GITHUB_TOKEN and the hosted runner's GitHub CLI, requiring no personal token.
+A draft is created first and published after both attachments upload successfully.
+If an upload fails, rerun the failed job to resume the draft. Published releases are
+never overwritten; use a new version for subsequent changes. GitHub generates notes.

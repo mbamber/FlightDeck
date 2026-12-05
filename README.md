@@ -95,9 +95,11 @@ after reconnection and does not assume it persisted across ports.
 Run ./build.ps1 -Package to generate dist/FlightDeck-portable.zip after the automated
 tests pass. The package includes the executable, documentation and MIT license.
 The Windows GitHub Actions workflow performs that same build and uploads the ZIP
-as an artifact. It does not require connected peripherals, administrator privileges,
+as an artifact. Version tags (vMAJOR.MINOR.PATCH) also publish a GitHub release with
+FlightDeck.exe and the portable ZIP attached after tests pass.
+The build does not require connected peripherals, administrator privileges,
 secrets or a .NET SDK. Interactive smoke and hardware tests remain local checks.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development and initial GitHub push steps,
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development, GitHub push steps and release instructions,
 and [CHANGELOG.md](CHANGELOG.md) for changes. Source and original artwork are covered
 by the [MIT license](LICENSE).

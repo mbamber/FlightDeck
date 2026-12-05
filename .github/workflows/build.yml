@@ -16,8 +16,40 @@ jobs:
       - name: Build, test and package
         shell: pwsh
         run: ./build.ps1 -Package
+      - name: Test release publishing logic
+        shell: pwsh
+        run: ./tests/Release.Tests.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: FlightDeck-windows-x64
-          path: dist/FlightDeck-portable.zip
+          path: |
+            dist/FlightDeck.exe
+            dist/FlightDeck-portable.zip
           if-no-files-found: error
+  release:
+    name: Publish GitHub release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: FlightDeck-windows-x64
+          path: dist
+      - name: Publish tested executable and portable ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
+        run: ./tools/Publish-Release.ps1 -Tag $env:RELEASE_TAG -Repository $env:RELEASE_REPOSITORY
