@@ -8,3 +8,4 @@
 - Aircraft tray artwork with a live device count and state colours.
 - Multi-resolution executable icon, generated from the same original artwork.
 - Portable build, automated safety checks and Windows CI packaging.
+- Tagged GitHub releases with executable and portable ZIP attachments after tests pass.
